@@ -1,0 +1,1921 @@
+
+
+##avatar_aimation.py
+
+"""
+Avatar Animator Module
+Creates and animates 3D avatar for sign language gestures
+"""
+
+import numpy as np
+from loguru import logger
+import threading
+import time
+from typing import List, Dict, Optional, Tuple
+import math
+
+# Try to import optional dependencies
+try:
+    import pygame
+    PYGAME_AVAILABLE = True
+except ImportError:
+    PYGAME_AVAILABLE = False
+    logger.warning("Pygame not available. Avatar animation will be limited.")
+
+try:
+    import moderngl
+    MODERNGL_AVAILABLE = True
+except ImportError:
+    MODERNGL_AVAILABLE = False
+    logger.warning("ModernGL not available. 3D rendering will be limited.")
+
+class AvatarAnimator:
+    """Handles 3D avatar creation and sign language animation"""
+    
+    def __init__(self):
+        self.avatar_data = None
+        self.current_animation = None
+        self.is_animating = False
+        self.animation_thread = None
+        
+        # Avatar skeleton structure
+        self.skeleton = self._create_skeleton()
+        
+        # Animation parameters
+        self.frame_rate = 30
+        self.current_frame = 0
+        self.total_frames = 0
+        
+        logger.info("AvatarAnimator initialized")
+    
+    def _create_skeleton(self) -> Dict:
+        """Create avatar skeleton structure"""
+        return {
+            "head": {
+                "position": [0, 1.7, 0],
+                "rotation": [0, 0, 0],
+                "children": ["neck"]
+            },
+            "neck": {
+                "position": [0, 1.5, 0],
+                "rotation": [0, 0, 0],
+                "children": ["torso"]
+            },
+            "torso": {
+                "position": [0, 1.2, 0],
+                "rotation": [0, 0, 0],
+                "children": ["left_shoulder", "right_shoulder", "left_hip", "right_hip"]
+            },
+            "left_shoulder": {
+                "position": [-0.3, 1.3, 0],
+                "rotation": [0, 0, 0],
+                "children": ["left_elbow"]
+            },
+            "right_shoulder": {
+                "position": [0.3, 1.3, 0],
+                "rotation": [0, 0, 0],
+                "children": ["right_elbow"]
+            },
+            "left_elbow": {
+                "position": [-0.5, 1.1, 0],
+                "rotation": [0, 0, 0],
+                "children": ["left_wrist"]
+            },
+            "right_elbow": {
+                "position": [0.5, 1.1, 0],
+                "rotation": [0, 0, 0],
+                "children": ["right_wrist"]
+            },
+            "left_wrist": {
+                "position": [-0.7, 0.9, 0],
+                "rotation": [0, 0, 0],
+                "children": ["left_hand"]
+            },
+            "right_wrist": {
+                "position": [0.7, 0.9, 0],
+                "rotation": [0, 0, 0],
+                "children": ["right_hand"]
+            },
+            "left_hand": {
+                "position": [-0.8, 0.8, 0],
+                "rotation": [0, 0, 0],
+                "children": []
+            },
+            "right_hand": {
+                "position": [0.8, 0.8, 0],
+                "rotation": [0, 0, 0],
+                "children": []
+            },
+            "left_hip": {
+                "position": [-0.2, 0.8, 0],
+                "rotation": [0, 0, 0],
+                "children": ["left_knee"]
+            },
+            "right_hip": {
+                "position": [0.2, 0.8, 0],
+                "rotation": [0, 0, 0],
+                "children": ["right_knee"]
+            },
+            "left_knee": {
+                "position": [-0.2, 0.4, 0],
+                "rotation": [0, 0, 0],
+                "children": ["left_ankle"]
+            },
+            "right_knee": {
+                "position": [0.2, 0.4, 0],
+                "rotation": [0, 0, 0],
+                "children": ["right_ankle"]
+            },
+            "left_ankle": {
+                "position": [-0.2, 0.1, 0],
+                "rotation": [0, 0, 0],
+                "children": []
+            },
+            "right_ankle": {
+                "position": [0.2, 0.1, 0],
+                "rotation": [0, 0, 0],
+                "children": []
+            }
+        }
+    
+    def play_animation(self, animation_data: List[Dict]):
+        """Play sign language animation sequence"""
+        try:
+            if not animation_data:
+                logger.warning("No animation data provided")
+                return
+            
+            logger.info(f"Playing animation with {len(animation_data)} gestures")
+            
+            # Stop any current animation
+            self.stop_animation()
+            
+            # Prepare animation
+            self.current_animation = self._prepare_animation(animation_data)
+            self.total_frames = len(self.current_animation)
+            self.current_frame = 0
+            self.is_animating = True
+            
+            # Start animation thread
+            self.animation_thread = threading.Thread(target=self._animation_loop)
+            self.animation_thread.daemon = True
+            self.animation_thread.start()
+            
+        except Exception as e:
+            logger.error(f"Animation play error: {e}")
+    
+    def _prepare_animation(self, animation_data: List[Dict]) -> List[Dict]:
+        """Prepare animation data for playback"""
+        try:
+            prepared_frames = []
+            
+            for gesture_data in animation_data:
+                gesture = gesture_data["gesture"]
+                duration = gesture_data["duration"]
+                word = gesture_data["word"]
+                
+                # Calculate frames for this gesture
+                gesture_frames = int(duration * self.frame_rate)
+                
+                # Generate keyframes for the gesture
+                keyframes = self._generate_gesture_keyframes(gesture, gesture_frames)
+                
+                prepared_frames.extend(keyframes)
+            
+            return prepared_frames
+            
+        except Exception as e:
+            logger.error(f"Animation preparation error: {e}")
+            return []
+    
+    def _generate_gesture_keyframes(self, gesture: Dict, frame_count: int) -> List[Dict]:
+        """Generate keyframes for a specific gesture"""
+        try:
+            keyframes = []
+            
+            handshape = gesture.get("handshape", "neutral")
+            movement = gesture.get("movement", "static")
+            location = gesture.get("location", "chest_level")
+            orientation = gesture.get("orientation", "palm_out")
+            facial_expression = gesture.get("facial_expression", "neutral")
+            
+            # Generate frames for the gesture
+            for frame in range(frame_count):
+                progress = frame / frame_count
+                
+                # Calculate bone positions and rotations
+                frame_data = self._calculate_frame_data(
+                    handshape, movement, location, orientation, facial_expression, progress
+                )
+                
+                keyframes.append(frame_data)
+            
+            return keyframes
+            
+        except Exception as e:
+            logger.error(f"Keyframe generation error: {e}")
+            return []
+    
+    def _calculate_frame_data(self, handshape: str, movement: str, location: str, 
+                            orientation: str, facial_expression: str, progress: float) -> Dict:
+        """Calculate bone positions and rotations for a frame"""
+        try:
+            frame_data = {
+                "bones": {},
+                "facial_expression": facial_expression,
+                "progress": progress
+            }
+            
+            # Calculate hand positions based on location
+            hand_position = self._get_location_position(location)
+            
+            # Calculate hand rotation based on orientation
+            hand_rotation = self._get_orientation_rotation(orientation)
+            
+            # Apply movement
+            if movement != "static":
+                hand_position = self._apply_movement(hand_position, movement, progress)
+            
+            # Update skeleton with calculated positions
+            frame_data["bones"]["right_hand"] = {
+                "position": hand_position,
+                "rotation": hand_rotation,
+                "handshape": handshape
+            }
+            
+            # Calculate arm chain positions
+            arm_positions = self._calculate_arm_chain(hand_position)
+            frame_data["bones"]["right_wrist"] = arm_positions["wrist"]
+            frame_data["bones"]["right_elbow"] = arm_positions["elbow"]
+            frame_data["bones"]["right_shoulder"] = arm_positions["shoulder"]
+            
+            return frame_data
+            
+        except Exception as e:
+            logger.error(f"Frame data calculation error: {e}")
+            return {"bones": {}, "facial_expression": "neutral", "progress": 0}
+    
+    def _get_location_position(self, location: str) -> List[float]:
+        """Get hand position based on location"""
+        location_map = {
+            "chest_level": [0.7, 1.2, 0],
+            "mouth_level": [0.7, 1.5, 0],
+            "chin_level": [0.7, 1.4, 0],
+            "head_level": [0.7, 1.7, 0],
+            "waist_level": [0.7, 0.9, 0]
+        }
+        return location_map.get(location, [0.7, 1.2, 0])
+    
+    def _get_orientation_rotation(self, orientation: str) -> List[float]:
+        """Get hand rotation based on orientation"""
+        orientation_map = {
+            "palm_out": [0, 0, 0],
+            "palm_in": [0, 180, 0],
+            "palm_up": [90, 0, 0],
+            "palm_down": [-90, 0, 0],
+            "palm_left": [0, 90, 0],
+            "palm_right": [0, -90, 0]
+        }
+        return orientation_map.get(orientation, [0, 0, 0])
+    
+    def _apply_movement(self, position: List[float], movement: str, progress: float) -> List[float]:
+        """Apply movement to position based on progress"""
+        try:
+            base_position = position.copy()
+            
+            if movement == "wave":
+                # Wave motion
+                wave_offset = 0.1 * math.sin(progress * 4 * math.pi)
+                base_position[1] += wave_offset
+            elif movement == "nod_up_down":
+                # Nodding motion
+                nod_offset = 0.1 * math.sin(progress * 2 * math.pi)
+                base_position[1] += nod_offset
+            elif movement == "tap_together":
+                # Tapping motion
+                tap_offset = 0.05 * math.sin(progress * 8 * math.pi)
+                base_position[2] += tap_offset
+            elif movement == "forward_out":
+                # Forward motion
+                forward_offset = 0.1 * progress
+                base_position[2] += forward_offset
+            elif movement == "tap_chest":
+                # Chest tapping
+                chest_offset = 0.05 * math.sin(progress * 4 * math.pi)
+                base_position[0] += chest_offset
+            elif movement == "tap_chin":
+                # Chin tapping
+                chin_offset = 0.05 * math.sin(progress * 4 * math.pi)
+                base_position[1] += chin_offset
+            elif movement == "tap_mouth":
+                # Mouth tapping
+                mouth_offset = 0.05 * math.sin(progress * 4 * math.pi)
+                base_position[1] += mouth_offset
+            elif movement == "shake":
+                # Shaking motion
+                shake_offset = 0.1 * math.sin(progress * 6 * math.pi)
+                base_position[0] += shake_offset
+            
+            return base_position
+            
+        except Exception as e:
+            logger.error(f"Movement application error: {e}")
+            return position
+    
+    def _calculate_arm_chain(self, hand_position: List[float]) -> Dict:
+        """Calculate arm chain positions using inverse kinematics"""
+        try:
+            # Simple IK calculation
+            shoulder_pos = [0.3, 1.3, 0]
+            elbow_pos = [0.5, 1.1, 0]
+            wrist_pos = hand_position
+            
+            # Calculate elbow position
+            arm_length = 0.3
+            forearm_length = 0.2
+            
+            # Vector from shoulder to hand
+            shoulder_to_hand = np.array(wrist_pos) - np.array(shoulder_pos)
+            distance = np.linalg.norm(shoulder_to_hand)
+            
+            if distance > 0:
+                # Calculate elbow position using law of cosines
+                cos_angle = (arm_length**2 + forearm_length**2 - distance**2) / (2 * arm_length * forearm_length)
+                cos_angle = max(-1, min(1, cos_angle))  # Clamp to valid range
+                
+                elbow_angle = math.acos(cos_angle)
+                
+                # Calculate elbow position
+                shoulder_to_hand_normalized = shoulder_to_hand / distance
+                elbow_offset = arm_length * math.cos(elbow_angle)
+                
+                elbow_pos = np.array(shoulder_pos) + shoulder_to_hand_normalized * elbow_offset
+                elbow_pos = elbow_pos.tolist()
+            
+            return {
+                "shoulder": shoulder_pos,
+                "elbow": elbow_pos,
+                "wrist": wrist_pos
+            }
+            
+        except Exception as e:
+            logger.error(f"Arm chain calculation error: {e}")
+            return {
+                "shoulder": [0.3, 1.3, 0],
+                "elbow": [0.5, 1.1, 0],
+                "wrist": hand_position
+            }
+    
+    def _animation_loop(self):
+        """Main animation loop"""
+        try:
+            while self.is_animating and self.current_frame < self.total_frames:
+                if self.current_animation and self.current_frame < len(self.current_animation):
+                    # Get current frame data
+                    frame_data = self.current_animation[self.current_frame]
+                    
+                    # Update avatar with frame data
+                    self._update_avatar(frame_data)
+                    
+                    # Advance frame
+                    self.current_frame += 1
+                    
+                    # Wait for next frame
+                    time.sleep(1.0 / self.frame_rate)
+                else:
+                    break
+            
+            # Animation finished
+            self.is_animating = False
+            logger.info("Animation completed")
+            
+        except Exception as e:
+            logger.error(f"Animation loop error: {e}")
+            self.is_animating = False
+    
+    def _update_avatar(self, frame_data: Dict):
+        """Update avatar with frame data"""
+        try:
+            # In a real implementation, this would update the 3D model
+            # For now, we'll just log the frame data
+            if self.current_frame % 10 == 0:  # Log every 10th frame
+                logger.debug(f"Frame {self.current_frame}: {frame_data}")
+            
+        except Exception as e:
+            logger.error(f"Avatar update error: {e}")
+    
+    def stop_animation(self):
+        """Stop current animation"""
+        self.is_animating = False
+        if self.animation_thread and self.animation_thread.is_alive():
+            self.animation_thread.join(timeout=1.0)
+        logger.info("Animation stopped")
+    
+    def is_animating(self) -> bool:
+        """Check if animation is currently playing"""
+        return self.is_animating
+    
+    def get_current_frame(self) -> int:
+        """Get current animation frame"""
+        return self.current_frame
+    
+    def get_total_frames(self) -> int:
+        """Get total animation frames"""
+        return self.total_frames
+    
+    def set_frame_rate(self, fps: int):
+        """Set animation frame rate"""
+        self.frame_rate = fps
+        logger.info(f"Frame rate set to {fps} FPS")
+    
+    def get_animation_progress(self) -> float:
+        """Get animation progress (0.0 to 1.0)"""
+        if self.total_frames > 0:
+            return self.current_frame / self.total_frames
+        return 0.0
+##nlp_processor.py
+"""
+NLP Processing Module
+Natural Language Processing for sign language grammar and syntax
+"""
+
+import re
+import nltk
+from typing import List, Dict, Optional, Tuple
+from loguru import logger
+import json
+
+class SignLanguageNLP:
+    """Handles NLP processing for sign language grammar and syntax"""
+    
+    def __init__(self):
+        self.sign_language_rules = self._load_sign_language_rules()
+        self.word_to_sign_map = self._load_word_to_sign_mapping()
+        self.grammar_rules = self._load_grammar_rules()
+        
+        # Download required NLTK data
+        try:
+            nltk.download('punkt', quiet=True)
+            nltk.download('pos_tags', quiet=True)
+            nltk.download('averaged_perceptron_tagger', quiet=True)
+        except Exception as e:
+            logger.warning(f"NLTK download warning: {e}")
+        
+        logger.info("SignLanguageNLP initialized")
+    
+    def _load_sign_language_rules(self) -> Dict:
+        """Load sign language grammar rules"""
+        return {
+            "ASL": {
+                "syntax": "SOV",  # Subject-Object-Verb
+                "question_markers": ["eyebrow_raise", "head_tilt"],
+                "negation": ["head_shake", "not_sign"],
+                "time_markers": ["time_first", "time_last"],
+                "spatial_references": ["left", "right", "center"],
+                "facial_expressions": {
+                    "question": "eyebrow_raise",
+                    "negation": "head_shake",
+                    "emphasis": "eyebrow_furrow"
+                }
+            },
+            "BSL": {
+                "syntax": "SVO",  # Subject-Verb-Object
+                "question_markers": ["eyebrow_raise", "head_tilt"],
+                "negation": ["head_shake", "not_sign"],
+                "time_markers": ["time_first", "time_last"],
+                "spatial_references": ["left", "right", "center"],
+                "facial_expressions": {
+                    "question": "eyebrow_raise",
+                    "negation": "head_shake",
+                    "emphasis": "eyebrow_furrow"
+                }
+            }
+        }
+    
+    def _load_word_to_sign_mapping(self) -> Dict:
+        """Load word to sign mapping"""
+        return {
+            "hello": "hello_sign",
+            "thank you": "thank_you_sign",
+            "yes": "yes_sign",
+            "no": "no_sign",
+            "help": "help_sign",
+            "water": "water_sign",
+            "food": "food_sign",
+            "bathroom": "bathroom_sign",
+            "good": "good_sign",
+            "bad": "bad_sign",
+            "please": "please_sign",
+            "sorry": "sorry_sign",
+            "love": "love_sign",
+            "family": "family_sign",
+            "friend": "friend_sign",
+            "work": "work_sign",
+            "home": "home_sign",
+            "school": "school_sign",
+            "doctor": "doctor_sign",
+            "hospital": "hospital_sign"
+        }
+    
+    def _load_grammar_rules(self) -> Dict:
+        """Load grammar transformation rules"""
+        return {
+            "question_words": {
+                "what": "what_sign",
+                "where": "where_sign",
+                "when": "when_sign",
+                "why": "why_sign",
+                "how": "how_sign",
+                "who": "who_sign"
+            },
+            "pronouns": {
+                "i": "i_sign",
+                "you": "you_sign",
+                "he": "he_sign",
+                "she": "she_sign",
+                "we": "we_sign",
+                "they": "they_sign",
+                "me": "me_sign",
+                "him": "him_sign",
+                "her": "her_sign",
+                "us": "us_sign",
+                "them": "them_sign"
+            },
+            "verbs": {
+                "is": "is_sign",
+                "are": "are_sign",
+                "was": "was_sign",
+                "were": "were_sign",
+                "have": "have_sign",
+                "has": "has_sign",
+                "had": "had_sign",
+                "do": "do_sign",
+                "does": "does_sign",
+                "did": "did_sign",
+                "will": "will_sign",
+                "can": "can_sign",
+                "could": "could_sign",
+                "should": "should_sign",
+                "would": "would_sign"
+            },
+            "adjectives": {
+                "good": "good_sign",
+                "bad": "bad_sign",
+                "big": "big_sign",
+                "small": "small_sign",
+                "hot": "hot_sign",
+                "cold": "cold_sign",
+                "fast": "fast_sign",
+                "slow": "slow_sign"
+            }
+        }
+    
+    def process_text_for_sign_language(self, text: str, target_language: str = "ASL") -> Dict:
+        """Process text for sign language translation"""
+        try:
+            logger.info(f"Processing text for {target_language}: {text}")
+            
+            # Clean and normalize text
+            cleaned_text = self._clean_text(text)
+            
+            # Tokenize text
+            tokens = self._tokenize_text(cleaned_text)
+            
+            # Analyze sentence structure
+            sentence_analysis = self._analyze_sentence_structure(tokens)
+            
+            # Apply sign language grammar rules
+            sign_sequence = self._apply_sign_language_grammar(
+                sentence_analysis, target_language
+            )
+            
+            # Add facial expressions and non-manual markers
+            enhanced_sequence = self._add_non_manual_markers(sign_sequence, target_language)
+            
+            return {
+                "original_text": text,
+                "cleaned_text": cleaned_text,
+                "tokens": tokens,
+                "sentence_analysis": sentence_analysis,
+                "sign_sequence": enhanced_sequence,
+                "target_language": target_language
+            }
+            
+        except Exception as e:
+            logger.error(f"Text processing error: {e}")
+            return {"error": str(e)}
+    
+    def _clean_text(self, text: str) -> str:
+        """Clean and normalize text"""
+        # Convert to lowercase
+        text = text.lower()
+        
+        # Remove extra whitespace
+        text = re.sub(r'\s+', ' ', text)
+        
+        # Remove punctuation except for question marks
+        text = re.sub(r'[^\w\s?]', '', text)
+        
+        # Strip leading/trailing whitespace
+        text = text.strip()
+        
+        return text
+    
+    def _tokenize_text(self, text: str) -> List[str]:
+        """Tokenize text into words"""
+        try:
+            # Use NLTK tokenizer
+            tokens = nltk.word_tokenize(text)
+            return tokens
+        except Exception as e:
+            logger.error(f"Tokenization error: {e}")
+            # Fallback to simple split
+            return text.split()
+    
+    def _analyze_sentence_structure(self, tokens: List[str]) -> Dict:
+        """Analyze sentence structure"""
+        try:
+            # Get POS tags
+            pos_tags = nltk.pos_tag(tokens)
+            
+            # Identify sentence type
+            sentence_type = self._identify_sentence_type(tokens)
+            
+            # Extract key components
+            components = self._extract_sentence_components(tokens, pos_tags)
+            
+            return {
+                "tokens": tokens,
+                "pos_tags": pos_tags,
+                "sentence_type": sentence_type,
+                "components": components
+            }
+            
+        except Exception as e:
+            logger.error(f"Sentence analysis error: {e}")
+            return {"tokens": tokens, "error": str(e)}
+    
+    def _identify_sentence_type(self, tokens: List[str]) -> str:
+        """Identify sentence type (statement, question, command)"""
+        if tokens and tokens[-1] == '?':
+            return "question"
+        elif tokens and tokens[0] in ['please', 'can', 'could', 'would']:
+            return "command"
+        else:
+            return "statement"
+    
+    def _extract_sentence_components(self, tokens: List[str], pos_tags: List[Tuple]) -> Dict:
+        """Extract sentence components"""
+        components = {
+            "subject": [],
+            "verb": [],
+            "object": [],
+            "question_words": [],
+            "pronouns": [],
+            "adjectives": [],
+            "adverbs": []
+        }
+        
+        for token, pos in pos_tags:
+            if pos.startswith('NN'):  # Nouns
+                if not components["subject"]:
+                    components["subject"].append(token)
+                else:
+                    components["object"].append(token)
+            elif pos.startswith('VB'):  # Verbs
+                components["verb"].append(token)
+            elif pos.startswith('PRP'):  # Pronouns
+                components["pronouns"].append(token)
+            elif pos.startswith('JJ'):  # Adjectives
+                components["adjectives"].append(token)
+            elif pos.startswith('RB'):  # Adverbs
+                components["adverbs"].append(token)
+            elif token in self.grammar_rules["question_words"]:
+                components["question_words"].append(token)
+        
+        return components
+    
+    def _apply_sign_language_grammar(self, sentence_analysis: Dict, target_language: str) -> List[Dict]:
+        """Apply sign language grammar rules"""
+        try:
+            sign_sequence = []
+            rules = self.sign_language_rules[target_language]
+            
+            # Handle question markers first
+            if sentence_analysis["sentence_type"] == "question":
+                question_marker = {
+                    "type": "non_manual",
+                    "marker": "eyebrow_raise",
+                    "duration": 0.5,
+                    "timing": "beginning"
+                }
+                sign_sequence.append(question_marker)
+            
+            # Apply syntax rules (SOV for ASL, SVO for BSL)
+            if target_language == "ASL":
+                # Subject-Object-Verb order
+                sign_sequence.extend(self._process_subject(sentence_analysis["components"]["subject"]))
+                sign_sequence.extend(self._process_object(sentence_analysis["components"]["object"]))
+                sign_sequence.extend(self._process_verb(sentence_analysis["components"]["verb"]))
+            else:
+                # Subject-Verb-Object order
+                sign_sequence.extend(self._process_subject(sentence_analysis["components"]["subject"]))
+                sign_sequence.extend(self._process_verb(sentence_analysis["components"]["verb"]))
+                sign_sequence.extend(self._process_object(sentence_analysis["components"]["object"]))
+            
+            # Add question words
+            for q_word in sentence_analysis["components"]["question_words"]:
+                sign_sequence.append(self._word_to_sign(q_word))
+            
+            # Add pronouns
+            for pronoun in sentence_analysis["components"]["pronouns"]:
+                sign_sequence.append(self._word_to_sign(pronoun))
+            
+            # Add adjectives
+            for adj in sentence_analysis["components"]["adjectives"]:
+                sign_sequence.append(self._word_to_sign(adj))
+            
+            return sign_sequence
+            
+        except Exception as e:
+            logger.error(f"Grammar application error: {e}")
+            return []
+    
+    def _process_subject(self, subject_tokens: List[str]) -> List[Dict]:
+        """Process subject tokens"""
+        signs = []
+        for token in subject_tokens:
+            signs.append(self._word_to_sign(token))
+        return signs
+    
+    def _process_verb(self, verb_tokens: List[str]) -> List[Dict]:
+        """Process verb tokens"""
+        signs = []
+        for token in verb_tokens:
+            signs.append(self._word_to_sign(token))
+        return signs
+    
+    def _process_object(self, object_tokens: List[str]) -> List[Dict]:
+        """Process object tokens"""
+        signs = []
+        for token in object_tokens:
+            signs.append(self._word_to_sign(token))
+        return signs
+    
+    def _word_to_sign(self, word: str) -> Dict:
+        """Convert word to sign representation"""
+        # Check direct mapping first
+        if word in self.word_to_sign_map:
+            return {
+                "type": "sign",
+                "word": word,
+                "sign": self.word_to_sign_map[word],
+                "duration": 1.0,
+                "handshape": self._get_handshape_for_sign(self.word_to_sign_map[word]),
+                "location": self._get_location_for_sign(self.word_to_sign_map[word]),
+                "movement": self._get_movement_for_sign(self.word_to_sign_map[word])
+            }
+        
+        # Check grammar rules
+        for category, mappings in self.grammar_rules.items():
+            if word in mappings:
+                return {
+                    "type": "sign",
+                    "word": word,
+                    "sign": mappings[word],
+                    "duration": 1.0,
+                    "handshape": self._get_handshape_for_sign(mappings[word]),
+                    "location": self._get_location_for_sign(mappings[word]),
+                    "movement": self._get_movement_for_sign(mappings[word])
+                }
+        
+        # Fingerspell unknown words
+        return {
+            "type": "fingerspell",
+            "word": word,
+            "letters": list(word),
+            "duration": len(word) * 0.5
+        }
+    
+    def _get_handshape_for_sign(self, sign: str) -> str:
+        """Get handshape for a sign"""
+        # This would be loaded from a comprehensive sign database
+        handshape_map = {
+            "hello_sign": "open_hand",
+            "yes_sign": "fist",
+            "no_sign": "index_middle_fingers",
+            "thank_you_sign": "flat_hand",
+            "help_sign": "thumbs_up",
+            "water_sign": "w_handshape",
+            "food_sign": "flat_hand"
+        }
+        return handshape_map.get(sign, "neutral")
+    
+    def _get_location_for_sign(self, sign: str) -> str:
+        """Get location for a sign"""
+        location_map = {
+            "hello_sign": "chest_level",
+            "yes_sign": "chest_level",
+            "no_sign": "chest_level",
+            "thank_you_sign": "mouth_level",
+            "help_sign": "chest_level",
+            "water_sign": "chin_level",
+            "food_sign": "mouth_level"
+        }
+        return location_map.get(sign, "chest_level")
+    
+    def _get_movement_for_sign(self, sign: str) -> str:
+        """Get movement for a sign"""
+        movement_map = {
+            "hello_sign": "wave",
+            "yes_sign": "nod_up_down",
+            "no_sign": "tap_together",
+            "thank_you_sign": "forward_out",
+            "help_sign": "tap_chest",
+            "water_sign": "tap_chin",
+            "food_sign": "tap_mouth"
+        }
+        return movement_map.get(sign, "static")
+    
+    def _add_non_manual_markers(self, sign_sequence: List[Dict], target_language: str) -> List[Dict]:
+        """Add non-manual markers (facial expressions, head movements)"""
+        try:
+            enhanced_sequence = []
+            
+            for sign in sign_sequence:
+                enhanced_sign = sign.copy()
+                
+                # Add facial expressions based on context
+                if sign.get("type") == "sign":
+                    enhanced_sign["facial_expression"] = self._get_facial_expression_for_sign(sign)
+                
+                # Add head movements
+                enhanced_sign["head_movement"] = self._get_head_movement_for_sign(sign)
+                
+                enhanced_sequence.append(enhanced_sign)
+            
+            return enhanced_sequence
+            
+        except Exception as e:
+            logger.error(f"Non-manual markers error: {e}")
+            return sign_sequence
+    
+    def _get_facial_expression_for_sign(self, sign: Dict) -> str:
+        """Get facial expression for a sign"""
+        # This would be more sophisticated in a real implementation
+        return "neutral"
+    
+    def _get_head_movement_for_sign(self, sign: Dict) -> str:
+        """Get head movement for a sign"""
+        # This would be more sophisticated in a real implementation
+        return "neutral"
+    
+    def optimize_for_real_time(self, sign_sequence: List[Dict]) -> List[Dict]:
+        """Optimize sign sequence for real-time performance"""
+        try:
+            optimized_sequence = []
+            
+            for sign in sign_sequence:
+                optimized_sign = sign.copy()
+                
+                # Reduce duration for faster communication
+                if optimized_sign.get("duration", 1.0) > 1.0:
+                    optimized_sign["duration"] = 1.0
+                
+                # Add timing information
+                optimized_sign["start_time"] = sum(s.get("duration", 1.0) for s in optimized_sequence)
+                optimized_sign["end_time"] = optimized_sign["start_time"] + optimized_sign["duration"]
+                
+                optimized_sequence.append(optimized_sign)
+            
+            return optimized_sequence
+            
+        except Exception as e:
+            logger.error(f"Real-time optimization error: {e}")
+            return sign_sequence
+##sign_to_speech.py
+"""
+Sign-to-Speech Translation Module
+Recognizes sign language gestures and converts to speech/text
+"""
+
+import numpy as np
+import pyttsx3
+from loguru import logger
+import threading
+import time
+from typing import List, Dict, Optional, Tuple
+import json
+
+# Try to import optional dependencies
+try:
+    import cv2
+    CV2_AVAILABLE = True
+except ImportError:
+    CV2_AVAILABLE = False
+    logger.warning("OpenCV (cv2) not available. Camera features disabled.")
+
+try:
+    import mediapipe as mp
+    MEDIAPIPE_AVAILABLE = True
+except ImportError:
+    MEDIAPIPE_AVAILABLE = False
+    logger.warning("MediaPipe not available. Gesture recognition disabled.")
+
+try:
+    import tensorflow as tf
+    TENSORFLOW_AVAILABLE = True
+except ImportError:
+    TENSORFLOW_AVAILABLE = False
+    logger.warning("TensorFlow not available. Some ML features disabled.")
+
+class SignToSpeechTranslator:
+    """Handles sign language recognition and conversion to speech"""
+    
+    def __init__(self):
+        self.mp_hands = mp.solutions.hands
+        self.mp_pose = mp.solutions.pose
+        self.mp_face = mp.solutions.face_mesh
+        self.mp_drawing = mp.solutions.drawing_utils
+        
+        # Initialize MediaPipe models
+        self.hands = self.mp_hands.Hands(
+            static_image_mode=False,
+            max_num_hands=2,
+            min_detection_confidence=0.7,
+            min_tracking_confidence=0.5
+        )
+        
+        self.pose = self.mp_pose.Pose(
+            static_image_mode=False,
+            min_detection_confidence=0.7,
+            min_tracking_confidence=0.5
+        )
+        
+        self.face = self.mp_face.FaceMesh(
+            static_image_mode=False,
+            max_num_faces=1,
+            min_detection_confidence=0.7,
+            min_tracking_confidence=0.5
+        )
+        
+        # Initialize TTS
+        self.tts_engine = pyttsx3.init()
+        self.tts_engine.setProperty('rate', 150)
+        self.tts_engine.setProperty('volume', 0.9)
+        
+        # Sign recognition model (placeholder - would be trained model in production)
+        self.sign_model = None
+        self.sign_dictionary = self._load_reverse_sign_dictionary()
+        
+        # Camera and processing
+        self.camera = None
+        self.is_recording = False
+        self.current_frame = None
+        self.gesture_buffer = []
+        self.buffer_size = 10
+        
+        logger.info("SignToSpeechTranslator initialized")
+    
+    def _load_reverse_sign_dictionary(self) -> Dict[str, str]:
+        """Load reverse dictionary mapping gestures to words"""
+        return {
+            "open_hand_wave_chest_level": "hello",
+            "flat_hand_forward_out_mouth_level": "thank you",
+            "fist_nod_up_down_chest_level": "yes",
+            "index_middle_fingers_tap_together_chest_level": "no",
+            "thumbs_up_tap_chest_chest_level": "help",
+            "w_handshape_tap_chin_chin_level": "water",
+            "flat_hand_tap_mouth_mouth_level": "food",
+            "t_handshape_shake_chest_level": "bathroom"
+        }
+    
+    def start_camera_feed(self, placeholder=None):
+        """Start camera feed for sign recognition"""
+        try:
+            self.camera = cv2.VideoCapture(0)
+            if not self.camera.isOpened():
+                logger.error("Could not open camera")
+                return False
+            
+            self.is_recording = True
+            logger.info("Camera feed started")
+            
+            # Start processing thread
+            processing_thread = threading.Thread(target=self._process_camera_feed)
+            processing_thread.daemon = True
+            processing_thread.start()
+            
+            return True
+            
+        except Exception as e:
+            logger.error(f"Camera start error: {e}")
+            return False
+    
+    def stop_camera_feed(self):
+        """Stop camera feed"""
+        self.is_recording = False
+        if self.camera:
+            self.camera.release()
+        logger.info("Camera feed stopped")
+    
+    def _process_camera_feed(self):
+        """Process camera feed for sign recognition"""
+        while self.is_recording and self.camera:
+            ret, frame = self.camera.read()
+            if not ret:
+                continue
+            
+            # Flip frame horizontally for mirror effect
+            frame = cv2.flip(frame, 1)
+            
+            # Process frame for sign recognition
+            processed_frame, gesture_data = self._analyze_frame(frame)
+            
+            # Update current frame
+            self.current_frame = processed_frame
+            
+            # Add gesture to buffer
+            if gesture_data:
+                self.gesture_buffer.append(gesture_data)
+                if len(self.gesture_buffer) > self.buffer_size:
+                    self.gesture_buffer.pop(0)
+            
+            time.sleep(0.033)  # ~30 FPS
+    
+    def _analyze_frame(self, frame: np.ndarray) -> Tuple[np.ndarray, Optional[Dict]]:
+        """Analyze frame for sign language gestures"""
+        try:
+            # Convert BGR to RGB
+            rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            
+            # Process hands
+            hands_results = self.hands.process(rgb_frame)
+            
+            # Process pose
+            pose_results = self.pose.process(rgb_frame)
+            
+            # Process face
+            face_results = self.face.process(rgb_frame)
+            
+            # Draw landmarks
+            annotated_frame = frame.copy()
+            
+            if hands_results.multi_hand_landmarks:
+                for hand_landmarks in hands_results.multi_hand_landmarks:
+                    self.mp_drawing.draw_landmarks(
+                        annotated_frame, hand_landmarks, self.mp_hands.HAND_CONNECTIONS
+                    )
+            
+            if pose_results.pose_landmarks:
+                self.mp_drawing.draw_landmarks(
+                    annotated_frame, pose_results.pose_landmarks, self.mp_pose.POSE_CONNECTIONS
+                )
+            
+            # Extract gesture features
+            gesture_data = self._extract_gesture_features(
+                hands_results, pose_results, face_results
+            )
+            
+            return annotated_frame, gesture_data
+            
+        except Exception as e:
+            logger.error(f"Frame analysis error: {e}")
+            return frame, None
+    
+    def _extract_gesture_features(self, hands_results, pose_results, face_results) -> Optional[Dict]:
+        """Extract features from detected landmarks"""
+        try:
+            gesture_features = {
+                "timestamp": time.time(),
+                "hands": [],
+                "pose": None,
+                "face": None
+            }
+            
+            # Extract hand features
+            if hands_results.multi_hand_landmarks:
+                for hand_landmarks in hands_results.multi_hand_landmarks:
+                    hand_data = {
+                        "landmarks": [(lm.x, lm.y, lm.z) for lm in hand_landmarks.landmark],
+                        "handedness": "left" if hands_results.multi_handedness[0].classification[0].label == "Left" else "right"
+                    }
+                    gesture_features["hands"].append(hand_data)
+            
+            # Extract pose features
+            if pose_results.pose_landmarks:
+                pose_data = {
+                    "landmarks": [(lm.x, lm.y, lm.z) for lm in pose_results.pose_landmarks.landmark],
+                    "visibility": [lm.visibility for lm in pose_results.pose_landmarks.landmark]
+                }
+                gesture_features["pose"] = pose_data
+            
+            # Extract face features
+            if face_results.multi_face_landmarks:
+                face_data = {
+                    "landmarks": [(lm.x, lm.y, lm.z) for lm in face_results.multi_face_landmarks[0].landmark]
+                }
+                gesture_features["face"] = face_data
+            
+            return gesture_features
+            
+        except Exception as e:
+            logger.error(f"Feature extraction error: {e}")
+            return None
+    
+    def process_signs(self) -> Optional[str]:
+        """Process accumulated gestures and return recognized text"""
+        try:
+            if not self.gesture_buffer:
+                return None
+            
+            # Analyze gesture sequence
+            recognized_gesture = self._recognize_gesture_sequence()
+            
+            if recognized_gesture:
+                return self.sign_dictionary.get(recognized_gesture, "Unknown gesture")
+            
+            return None
+            
+        except Exception as e:
+            logger.error(f"Sign processing error: {e}")
+            return None
+    
+    def _recognize_gesture_sequence(self) -> Optional[str]:
+        """Recognize gesture from sequence of frames"""
+        try:
+            if len(self.gesture_buffer) < 3:
+                return None
+            
+            # Analyze hand shapes and movements
+            hand_features = []
+            for gesture in self.gesture_buffer:
+                if gesture["hands"]:
+                    hand_data = gesture["hands"][0]  # Primary hand
+                    hand_features.append(self._classify_handshape(hand_data["landmarks"]))
+            
+            # Determine gesture based on hand shape sequence
+            gesture_key = self._determine_gesture_key(hand_features)
+            
+            return gesture_key
+            
+        except Exception as e:
+            logger.error(f"Gesture recognition error: {e}")
+            return None
+    
+    def _classify_handshape(self, landmarks: List[Tuple[float, float, float]]) -> str:
+        """Classify hand shape from landmarks"""
+        try:
+            # Extract key points
+            thumb_tip = landmarks[4]
+            index_tip = landmarks[8]
+            middle_tip = landmarks[12]
+            ring_tip = landmarks[16]
+            pinky_tip = landmarks[20]
+            
+            # Calculate distances and angles
+            thumb_index_dist = np.linalg.norm(np.array(thumb_tip) - np.array(index_tip))
+            index_middle_dist = np.linalg.norm(np.array(index_tip) - np.array(middle_tip))
+            
+            # Simple hand shape classification
+            if thumb_index_dist < 0.05 and index_middle_dist < 0.05:
+                return "fist"
+            elif thumb_index_dist > 0.1 and index_middle_dist < 0.05:
+                return "open_hand"
+            elif thumb_index_dist < 0.05 and index_middle_dist > 0.1:
+                return "index_middle_fingers"
+            elif thumb_index_dist > 0.1 and index_middle_dist > 0.1:
+                return "flat_hand"
+            else:
+                return "unknown"
+                
+        except Exception as e:
+            logger.error(f"Hand shape classification error: {e}")
+            return "unknown"
+    
+    def _determine_gesture_key(self, hand_features: List[str]) -> Optional[str]:
+        """Determine gesture key from hand feature sequence"""
+        try:
+            # Analyze movement patterns
+            if len(hand_features) < 3:
+                return None
+            
+            # Check for specific gesture patterns
+            if "open_hand" in hand_features and len(set(hand_features)) == 1:
+                return "open_hand_wave_chest_level"
+            elif "fist" in hand_features and len(set(hand_features)) == 1:
+                return "fist_nod_up_down_chest_level"
+            elif "index_middle_fingers" in hand_features and len(set(hand_features)) == 1:
+                return "index_middle_fingers_tap_together_chest_level"
+            elif "flat_hand" in hand_features and len(set(hand_features)) == 1:
+                return "flat_hand_forward_out_mouth_level"
+            
+            return None
+            
+        except Exception as e:
+            logger.error(f"Gesture key determination error: {e}")
+            return None
+    
+    def text_to_speech(self, text: str):
+        """Convert recognized text to speech"""
+        try:
+            logger.info(f"Converting to speech: {text}")
+            self.tts_engine.say(text)
+            self.tts_engine.runAndWait()
+        except Exception as e:
+            logger.error(f"TTS error: {e}")
+    
+    def get_current_frame(self) -> Optional[np.ndarray]:
+        """Get current processed frame"""
+        return self.current_frame
+    
+    def is_camera_active(self) -> bool:
+        """Check if camera is active"""
+        return self.is_recording and self.camera is not None
+    
+    def calibrate_camera(self):
+        """Calibrate camera for optimal sign recognition"""
+        logger.info("Calibrating camera for sign recognition...")
+        # In production, this would perform camera calibration
+        pass
+    
+    def set_recognition_threshold(self, threshold: float):
+        """Set recognition confidence threshold"""
+        logger.info(f"Setting recognition threshold to: {threshold}")
+        # Update MediaPipe model thresholds
+        pass
+##speech_to_sign
+"""
+Speech-to-Sign Translation Module
+Converts spoken language to sign language gestures
+"""
+
+import speech_recognition as sr
+import pyttsx3
+import numpy as np
+from loguru import logger
+import threading
+import time
+from typing import List, Dict, Optional
+import json
+
+# Try to import optional dependencies
+try:
+    import whisper
+    WHISPER_AVAILABLE = True
+except ImportError:
+    WHISPER_AVAILABLE = False
+    logger.warning("Whisper not available. Will use Google Speech Recognition only.")
+
+class SpeechToSignTranslator:
+    """Handles speech recognition and conversion to sign language"""
+    
+    def __init__(self):
+        self.recognizer = sr.Recognizer()
+        self.microphone = None
+        self.whisper_model = None
+        self.pyaudio_available = False
+        
+        # Try to initialize microphone (requires PyAudio)
+        try:
+            self.microphone = sr.Microphone()
+            self.pyaudio_available = True
+            logger.info("Microphone initialized successfully")
+        except OSError as e:
+            if "PyAudio" in str(e) or "pyaudio" in str(e).lower():
+                logger.warning("PyAudio not available. Microphone input disabled. You can still use text input.")
+                self.pyaudio_available = False
+            else:
+                logger.error(f"Microphone initialization error: {e}")
+                self.pyaudio_available = False
+        except Exception as e:
+            logger.warning(f"Microphone initialization failed: {e}")
+            self.pyaudio_available = False
+        
+        try:
+            self.tts_engine = pyttsx3.init()
+            # Configure TTS
+            self.tts_engine.setProperty('rate', 150)
+            self.tts_engine.setProperty('volume', 0.9)
+        except Exception as e:
+            logger.warning(f"TTS engine initialization failed: {e}")
+            self.tts_engine = None
+        
+        self.sign_dictionary = self._load_sign_dictionary()
+        
+        # Calibrate microphone if available
+        if self.pyaudio_available:
+            self._calibrate_microphone()
+        
+        logger.info("SpeechToSignTranslator initialized")
+    
+    def _calibrate_microphone(self):
+        """Calibrate microphone for ambient noise"""
+        if not self.pyaudio_available or not self.microphone:
+            return
+        
+        try:
+            with self.microphone as source:
+                logger.info("Calibrating microphone...")
+                self.recognizer.adjust_for_ambient_noise(source, duration=1)
+                logger.info("Microphone calibrated")
+        except Exception as e:
+            logger.error(f"Microphone calibration failed: {e}")
+    
+    def _load_sign_dictionary(self) -> Dict[str, Dict]:
+        """Load sign language dictionary with gestures"""
+        # Basic ASL dictionary - in production, this would be loaded from a database
+        return {
+            "hello": {
+                "handshape": "open_hand",
+                "movement": "wave",
+                "location": "chest_level",
+                "orientation": "palm_out",
+                "facial_expression": "smile"
+            },
+            "thank you": {
+                "handshape": "flat_hand",
+                "movement": "forward_out",
+                "location": "mouth_level",
+                "orientation": "palm_up",
+                "facial_expression": "neutral"
+            },
+            "yes": {
+                "handshape": "fist",
+                "movement": "nod_up_down",
+                "location": "chest_level",
+                "orientation": "palm_down",
+                "facial_expression": "neutral"
+            },
+            "no": {
+                "handshape": "index_middle_fingers",
+                "movement": "tap_together",
+                "location": "chest_level",
+                "orientation": "palm_down",
+                "facial_expression": "neutral"
+            },
+            "help": {
+                "handshape": "thumbs_up",
+                "movement": "tap_chest",
+                "location": "chest_level",
+                "orientation": "palm_in",
+                "facial_expression": "concerned"
+            },
+            "water": {
+                "handshape": "w_handshape",
+                "movement": "tap_chin",
+                "location": "chin_level",
+                "orientation": "palm_in",
+                "facial_expression": "neutral"
+            },
+            "food": {
+                "handshape": "flat_hand",
+                "movement": "tap_mouth",
+                "location": "mouth_level",
+                "orientation": "palm_in",
+                "facial_expression": "neutral"
+            },
+            "bathroom": {
+                "handshape": "t_handshape",
+                "movement": "shake",
+                "location": "chest_level",
+                "orientation": "palm_down",
+                "facial_expression": "neutral"
+            }
+        }
+    
+    def record_and_transcribe(self, timeout: int = 5) -> Optional[str]:
+        """Record audio and transcribe to text"""
+        if not self.pyaudio_available or not self.microphone:
+            logger.error("Microphone not available. PyAudio is required for audio recording.")
+            raise RuntimeError(
+                "PyAudio is not installed. Audio recording requires PyAudio.\n"
+                "Install it with: pip install pyaudio\n"
+                "Note: PyAudio requires Visual Studio Build Tools on Windows."
+            )
+        
+        try:
+            logger.info("Starting audio recording...")
+            
+            with self.microphone as source:
+                # Listen for audio with timeout
+                audio = self.recognizer.listen(source, timeout=timeout, phrase_time_limit=10)
+            
+            logger.info("Audio recorded, transcribing...")
+            
+            # Try multiple recognition methods
+            text = None
+            
+            # Method 1: Google Speech Recognition
+            try:
+                text = self.recognizer.recognize_google(audio)
+                logger.info(f"Google recognition: {text}")
+            except sr.UnknownValueError:
+                logger.warning("Google could not understand audio")
+            except sr.RequestError as e:
+                logger.error(f"Google recognition error: {e}")
+            
+            # Method 2: Whisper (if Google fails and Whisper is available)
+            if not text and WHISPER_AVAILABLE:
+                try:
+                    if not self.whisper_model:
+                        self.whisper_model = whisper.load_model("base")
+                    
+                    # Save audio to temporary file
+                    import tempfile
+                    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp_file:
+                        audio.export(tmp_file.name, format="wav")
+                        result = self.whisper_model.transcribe(tmp_file.name)
+                        text = result["text"].strip()
+                        logger.info(f"Whisper recognition: {text}")
+                        
+                        # Clean up temp file
+                        import os
+                        os.unlink(tmp_file.name)
+                        
+                except Exception as e:
+                    logger.error(f"Whisper recognition error: {e}")
+            elif not text and not WHISPER_AVAILABLE:
+                logger.warning("Whisper not available. Only Google Speech Recognition was attempted.")
+            
+            return text
+            
+        except sr.WaitTimeoutError:
+            logger.warning("No audio detected within timeout")
+            return None
+        except Exception as e:
+            logger.error(f"Recording/transcription error: {e}")
+            return None
+    
+    def text_to_signs(self, text: str) -> List[Dict]:
+        """Convert text to sign language gestures"""
+        try:
+            logger.info(f"Converting text to signs: {text}")
+            
+            # Clean and normalize text
+            text = text.lower().strip()
+            
+            # Split into words and phrases
+            words = text.split()
+            sign_sequence = []
+            
+            # Process each word/phrase
+            for i, word in enumerate(words):
+                # Check for multi-word phrases first
+                phrase = None
+                if i < len(words) - 1:
+                    phrase = f"{word} {words[i+1]}"
+                
+                # Look up in dictionary
+                if phrase and phrase in self.sign_dictionary:
+                    sign_sequence.append({
+                        "word": phrase,
+                        "gesture": self.sign_dictionary[phrase],
+                        "duration": 1.5  # seconds
+                    })
+                    i += 1  # Skip next word
+                elif word in self.sign_dictionary:
+                    sign_sequence.append({
+                        "word": word,
+                        "gesture": self.sign_dictionary[word],
+                        "duration": 1.0  # seconds
+                    })
+                else:
+                    # Fingerspell unknown words
+                    fingerspelled = self._fingerspell_word(word)
+                    sign_sequence.extend(fingerspelled)
+            
+            logger.info(f"Generated {len(sign_sequence)} signs")
+            return sign_sequence
+            
+        except Exception as e:
+            logger.error(f"Text to signs conversion error: {e}")
+            return []
+    
+    def _fingerspell_word(self, word: str) -> List[Dict]:
+        """Convert word to fingerspelling sequence"""
+        fingerspelling_map = {
+            'a': {'handshape': 'fist', 'movement': 'static', 'location': 'chest_level'},
+            'b': {'handshape': 'flat_hand', 'movement': 'static', 'location': 'chest_level'},
+            'c': {'handshape': 'c_handshape', 'movement': 'static', 'location': 'chest_level'},
+            'd': {'handshape': 'd_handshape', 'movement': 'static', 'location': 'chest_level'},
+            'e': {'handshape': 'e_handshape', 'movement': 'static', 'location': 'chest_level'},
+            'f': {'handshape': 'f_handshape', 'movement': 'static', 'location': 'chest_level'},
+            'g': {'handshape': 'g_handshape', 'movement': 'static', 'location': 'chest_level'},
+            'h': {'handshape': 'h_handshape', 'movement': 'static', 'location': 'chest_level'},
+            'i': {'handshape': 'i_handshape', 'movement': 'static', 'location': 'chest_level'},
+            'j': {'handshape': 'j_handshape', 'movement': 'j_movement', 'location': 'chest_level'},
+            'k': {'handshape': 'k_handshape', 'movement': 'static', 'location': 'chest_level'},
+            'l': {'handshape': 'l_handshape', 'movement': 'static', 'location': 'chest_level'},
+            'm': {'handshape': 'm_handshape', 'movement': 'static', 'location': 'chest_level'},
+            'n': {'handshape': 'n_handshape', 'movement': 'static', 'location': 'chest_level'},
+            'o': {'handshape': 'o_handshape', 'movement': 'static', 'location': 'chest_level'},
+            'p': {'handshape': 'p_handshape', 'movement': 'static', 'location': 'chest_level'},
+            'q': {'handshape': 'q_handshape', 'movement': 'static', 'location': 'chest_level'},
+            'r': {'handshape': 'r_handshape', 'movement': 'static', 'location': 'chest_level'},
+            's': {'handshape': 's_handshape', 'movement': 'static', 'location': 'chest_level'},
+            't': {'handshape': 't_handshape', 'movement': 'static', 'location': 'chest_level'},
+            'u': {'handshape': 'u_handshape', 'movement': 'static', 'location': 'chest_level'},
+            'v': {'handshape': 'v_handshape', 'movement': 'static', 'location': 'chest_level'},
+            'w': {'handshape': 'w_handshape', 'movement': 'static', 'location': 'chest_level'},
+            'x': {'handshape': 'x_handshape', 'movement': 'static', 'location': 'chest_level'},
+            'y': {'handshape': 'y_handshape', 'movement': 'static', 'location': 'chest_level'},
+            'z': {'handshape': 'z_handshape', 'movement': 'z_movement', 'location': 'chest_level'}
+        }
+        
+        fingerspelled = []
+        for letter in word.lower():
+            if letter in fingerspelling_map:
+                fingerspelled.append({
+                    "word": letter,
+                    "gesture": fingerspelling_map[letter],
+                    "duration": 0.5
+                })
+        
+        return fingerspelled
+    
+    def speak_text(self, text: str):
+        """Convert text to speech (for feedback)"""
+        try:
+            self.tts_engine.say(text)
+            self.tts_engine.runAndWait()
+        except Exception as e:
+            logger.error(f"TTS error: {e}")
+    
+    def get_available_languages(self) -> List[str]:
+        """Get list of available sign languages"""
+        return ["ASL", "BSL", "LSF", "DGS"]  # American, British, French, German Sign Language
+    
+    def set_language(self, language: str):
+        """Set the target sign language"""
+        logger.info(f"Setting sign language to: {language}")
+        # In production, this would load different dictionaries
+        pass
+##text_to_speech.py
+"""
+Text-to-Speech Module
+Enhanced TTS system for sign language translation
+"""
+
+import pyttsx3
+import threading
+import queue
+import time
+from loguru import logger
+from typing import Optional, Dict, List, Callable
+import json
+
+class TextToSpeechEngine:
+    """Enhanced text-to-speech engine for sign language translation"""
+    
+    def __init__(self):
+        self.engine = pyttsx3.init()
+        self.is_speaking = False
+        self.speech_queue = queue.Queue()
+        self.speech_thread = None
+        self.current_text = ""
+        
+        # Configure TTS engine
+        self._configure_engine()
+        
+        # Voice settings
+        self.voice_settings = self._load_voice_settings()
+        
+        # Speech callbacks
+        self.on_speech_start: Optional[Callable] = None
+        self.on_speech_end: Optional[Callable] = None
+        self.on_speech_error: Optional[Callable] = None
+        
+        logger.info("TextToSpeechEngine initialized")
+    
+    def _configure_engine(self):
+        """Configure TTS engine settings"""
+        try:
+            # Set default properties
+            self.engine.setProperty('rate', 150)  # Speed
+            self.engine.setProperty('volume', 0.9)  # Volume
+            
+            # Get available voices
+            voices = self.engine.getProperty('voices')
+            if voices:
+                # Try to find a good voice
+                for voice in voices:
+                    if 'english' in voice.name.lower() or 'us' in voice.name.lower():
+                        self.engine.setProperty('voice', voice.id)
+                        break
+            
+            logger.info("TTS engine configured")
+            
+        except Exception as e:
+            logger.error(f"TTS configuration error: {e}")
+    
+    def _load_voice_settings(self) -> Dict:
+        """Load voice settings and configurations"""
+        return {
+            "default_rate": 150,
+            "default_volume": 0.9,
+            "voices": {
+                "male": None,
+                "female": None,
+                "child": None
+            },
+            "languages": {
+                "en": "English",
+                "es": "Spanish",
+                "fr": "French",
+                "de": "German"
+            }
+        }
+    
+    def speak(self, text: str, **kwargs) -> bool:
+        """Speak the given text"""
+        try:
+            if not text or not text.strip():
+                logger.warning("Empty text provided for TTS")
+                return False
+            
+            # Add to speech queue
+            speech_item = {
+                "text": text.strip(),
+                "priority": kwargs.get("priority", 0),
+                "interrupt": kwargs.get("interrupt", False),
+                "callback": kwargs.get("callback", None)
+            }
+            
+            if speech_item["interrupt"]:
+                # Clear queue and stop current speech
+                self.stop()
+                while not self.speech_queue.empty():
+                    try:
+                        self.speech_queue.get_nowait()
+                    except queue.Empty:
+                        break
+            
+            self.speech_queue.put(speech_item)
+            
+            # Start speech thread if not running
+            if not self.speech_thread or not self.speech_thread.is_alive():
+                self.speech_thread = threading.Thread(target=self._speech_worker)
+                self.speech_thread.daemon = True
+                self.speech_thread.start()
+            
+            return True
+            
+        except Exception as e:
+            logger.error(f"TTS speak error: {e}")
+            if self.on_speech_error:
+                self.on_speech_error(e)
+            return False
+    
+    def _speech_worker(self):
+        """Worker thread for processing speech queue"""
+        try:
+            while True:
+                try:
+                    # Get next speech item
+                    speech_item = self.speech_queue.get(timeout=1.0)
+                    
+                    if speech_item is None:  # Shutdown signal
+                        break
+                    
+                    # Process speech item
+                    self._process_speech_item(speech_item)
+                    
+                    # Mark task as done
+                    self.speech_queue.task_done()
+                    
+                except queue.Empty:
+                    # No items in queue, check if we should continue
+                    if self.speech_queue.empty() and not self.is_speaking:
+                        break
+                    continue
+                    
+        except Exception as e:
+            logger.error(f"Speech worker error: {e}")
+            if self.on_speech_error:
+                self.on_speech_error(e)
+    
+    def _process_speech_item(self, speech_item: Dict):
+        """Process a single speech item"""
+        try:
+            text = speech_item["text"]
+            callback = speech_item.get("callback")
+            
+            logger.info(f"Speaking: {text}")
+            
+            # Set current text
+            self.current_text = text
+            
+            # Notify speech start
+            if self.on_speech_start:
+                self.on_speech_start(text)
+            
+            # Speak the text
+            self.is_speaking = True
+            self.engine.say(text)
+            self.engine.runAndWait()
+            
+            # Notify speech end
+            if self.on_speech_end:
+                self.on_speech_end(text)
+            
+            # Call custom callback if provided
+            if callback:
+                callback(text)
+            
+            self.is_speaking = False
+            self.current_text = ""
+            
+        except Exception as e:
+            logger.error(f"Speech processing error: {e}")
+            self.is_speaking = False
+            if self.on_speech_error:
+                self.on_speech_error(e)
+    
+    def stop(self):
+        """Stop current speech and clear queue"""
+        try:
+            self.is_speaking = False
+            self.engine.stop()
+            
+            # Clear queue
+            while not self.speech_queue.empty():
+                try:
+                    self.speech_queue.get_nowait()
+                except queue.Empty:
+                    break
+            
+            logger.info("TTS stopped")
+            
+        except Exception as e:
+            logger.error(f"TTS stop error: {e}")
+    
+    def pause(self):
+        """Pause current speech"""
+        try:
+            self.engine.stop()
+            self.is_speaking = False
+            logger.info("TTS paused")
+        except Exception as e:
+            logger.error(f"TTS pause error: {e}")
+    
+    def resume(self):
+        """Resume paused speech"""
+        try:
+            # Resume from current position
+            if self.current_text:
+                self.speak(self.current_text)
+            logger.info("TTS resumed")
+        except Exception as e:
+            logger.error(f"TTS resume error: {e}")
+    
+    def set_rate(self, rate: int):
+        """Set speech rate"""
+        try:
+            self.engine.setProperty('rate', rate)
+            logger.info(f"Speech rate set to {rate}")
+        except Exception as e:
+            logger.error(f"Rate setting error: {e}")
+    
+    def set_volume(self, volume: float):
+        """Set speech volume"""
+        try:
+            volume = max(0.0, min(1.0, volume))  # Clamp to valid range
+            self.engine.setProperty('volume', volume)
+            logger.info(f"Speech volume set to {volume}")
+        except Exception as e:
+            logger.error(f"Volume setting error: {e}")
+    
+    def set_voice(self, voice_id: str):
+        """Set voice by ID"""
+        try:
+            self.engine.setProperty('voice', voice_id)
+            logger.info(f"Voice set to {voice_id}")
+        except Exception as e:
+            logger.error(f"Voice setting error: {e}")
+    
+    def get_available_voices(self) -> List[Dict]:
+        """Get list of available voices"""
+        try:
+            voices = self.engine.getProperty('voices')
+            voice_list = []
+            
+            for voice in voices:
+                voice_list.append({
+                    "id": voice.id,
+                    "name": voice.name,
+                    "languages": voice.languages,
+                    "gender": getattr(voice, 'gender', 'unknown')
+                })
+            
+            return voice_list
+            
+        except Exception as e:
+            logger.error(f"Voice list error: {e}")
+            return []
+    
+    def get_current_voice(self) -> Optional[Dict]:
+        """Get current voice information"""
+        try:
+            current_voice_id = self.engine.getProperty('voice')
+            voices = self.get_available_voices()
+            
+            for voice in voices:
+                if voice["id"] == current_voice_id:
+                    return voice
+            
+            return None
+            
+        except Exception as e:
+            logger.error(f"Current voice error: {e}")
+            return None
+    
+    def is_speaking_now(self) -> bool:
+        """Check if currently speaking"""
+        return self.is_speaking
+    
+    def get_queue_size(self) -> int:
+        """Get current queue size"""
+        return self.speech_queue.qsize()
+    
+    def set_speech_callbacks(self, on_start: Optional[Callable] = None,
+                           on_end: Optional[Callable] = None,
+                           on_error: Optional[Callable] = None):
+        """Set speech event callbacks"""
+        self.on_speech_start = on_start
+        self.on_speech_end = on_end
+        self.on_speech_error = on_error
+    
+    def speak_with_emphasis(self, text: str, emphasis_words: List[str]):
+        """Speak text with emphasis on specific words"""
+        try:
+            # Add emphasis markers to text
+            emphasized_text = text
+            
+            for word in emphasis_words:
+                # Simple emphasis by repeating the word
+                emphasized_text = emphasized_text.replace(
+                    word, f"{word} {word}"
+                )
+            
+            self.speak(emphasized_text)
+            
+        except Exception as e:
+            logger.error(f"Emphasis speech error: {e}")
+    
+    def speak_slowly(self, text: str, slow_factor: float = 0.7):
+        """Speak text slowly"""
+        try:
+            original_rate = self.engine.getProperty('rate')
+            slow_rate = int(original_rate * slow_factor)
+            
+            self.set_rate(slow_rate)
+            self.speak(text)
+            self.set_rate(original_rate)  # Restore original rate
+            
+        except Exception as e:
+            logger.error(f"Slow speech error: {e}")
+    
+    def speak_with_pauses(self, text: str, pause_duration: float = 0.5):
+        """Speak text with pauses between sentences"""
+        try:
+            # Split text into sentences
+            sentences = text.split('.')
+            
+            for i, sentence in enumerate(sentences):
+                if sentence.strip():
+                    self.speak(sentence.strip())
+                    
+                    # Add pause between sentences (except last one)
+                    if i < len(sentences) - 1:
+                        time.sleep(pause_duration)
+            
+        except Exception as e:
+            logger.error(f"Paused speech error: {e}")
+    
+    def get_speech_status(self) -> Dict:
+        """Get current speech status"""
+        return {
+            "is_speaking": self.is_speaking,
+            "current_text": self.current_text,
+            "queue_size": self.get_queue_size(),
+            "current_voice": self.get_current_voice(),
+            "rate": self.engine.getProperty('rate'),
+            "volume": self.engine.getProperty('volume')
+        }
+    
+    def shutdown(self):
+        """Shutdown TTS engine"""
+        try:
+            self.stop()
+            
+            # Send shutdown signal to worker thread
+            self.speech_queue.put(None)
+            
+            if self.speech_thread and self.speech_thread.is_alive():
+                self.speech_thread.join(timeout=2.0)
+            
+            logger.info("TTS engine shutdown complete")
+            
+        except Exception as e:
+            logger.error(f"TTS shutdown error: {e}")
